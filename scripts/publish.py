@@ -39,11 +39,12 @@ def call(method, path, **params):
 def wait_ready(cid, label, tries=30, gap=5):
     """컨테이너가 FINISHED 가 될 때까지 기다린다. ERROR/EXPIRED 면 중단."""
     for _ in range(tries):
-        st = call("GET", cid, fields="status_code,status").get("status_code")
+        res = call("GET", cid, fields="status_code,status")
+        st = res.get("status_code")
         if st == "FINISHED":
             return
         if st in ("ERROR", "EXPIRED"):
-            raise SystemExit(f"[중단] {label} 컨테이너 상태 {st}")
+            raise SystemExit(f"[중단] {label} 컨테이너 상태 {st} · 상세: {res.get('status')}")
         time.sleep(gap)
     raise SystemExit(f"[중단] {label} 컨테이너가 {tries * gap}초 안에 준비되지 않음")
 
