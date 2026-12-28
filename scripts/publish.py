@@ -19,6 +19,17 @@ ROOT = Path(__file__).resolve().parent.parent
 POSTS = ROOT / "posts"
 
 
+class ApiError(SystemExit):
+    """API 오류. 재시도 판단용으로 Graph API 오류 코드를 함께 담는다."""
+    def __init__(self, msg, code=None, subcode=None):
+        super().__init__(msg); self.code, self.subcode = code, subcode
+
+
+# 9007/2207027: 컨테이너가 FINISHED 로 보여도 게시 직전에 "아직 준비 안 됨"이 나오는 일시 오류.
+# 이 오류는 게시가 되지 않았다는 뜻이라 다시 요청해도 중복 게시가 생기지 않는다.
+NOT_READY = (9007, 2207027)
+
+
 def call(method, path, **params):
     params["access_token"] = os.environ["IG_ACCESS_TOKEN"]
     url = f"{API}/{path}"
@@ -33,7 +44,24 @@ def call(method, path, **params):
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors="replace")
-        raise SystemExit(f"[API 오류] {method} {path} → HTTP {e.code}: {body}")
+        try:
+            err = json.loads(body).get("error", {})
+        except ValueError:
+            err = {}
+        raise ApiError(f"[API 오류] {method} {path} → HTTP {e.code}: {body}",
+                       err.get("code"), err.get("error_subcode"))
+
+
+def publish_when_ready(uid, parent, tries=6, gap=10):
+    """media_publish 를 보낸다. '아직 준비 안 됨'(9007/2207027)일 때만 기다렸다 다시 보낸다."""
+    for n in range(1, tries + 1):
+        try:
+            return call("POST", f"{uid}/media_publish", creation_id=parent)["id"]
+        except ApiError as e:
+            if (e.code, e.subcode) != NOT_READY or n == tries:
+                raise
+            print(f"- 게시 대기: 컨테이너 준비 중 (9007/2207027), {gap}초 뒤 재시도 {n}/{tries - 1}")
+            time.sleep(gap)
 
 
 def wait_ready(cid, label, tries=30, gap=5):
@@ -93,7 +121,7 @@ def publish(folder):
         return None
     limit = call("GET", f"{uid}/content_publishing_limit", fields="quota_usage,config")
     print(f"- 최근 24시간 게시 사용량: {limit.get('data', [{}])[0].get('quota_usage')}")
-    mid = call("POST", f"{uid}/media_publish", creation_id=parent)["id"]
+    mid = publish_when_ready(uid, parent)
     link = None
     for _ in range(3):  # 게시 직후 permalink 조회가 늦게 되는 경우가 있어 몇 번 재시도
         try:
